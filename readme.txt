@@ -43,9 +43,9 @@ License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
 = التوثيق والدعم =
 
-* [التوثيق الكامل](https://github.com/TOPSAMI/woo-upsell)
-* [الأسئلة الشائعة](https://github.com/TOPSAMI/woo-upsell/pulse)
-* [الدعم الفني](https://github.com/TOPSAMI/woo-upsell/pulls)
+* [التوثيق الكامل](https://github.com/TOPSAMI/woo-smart-upsell/)
+* [الأسئلة الشائعة](https://github.com/TOPSAMI/woo-smart-upsell/pulse)
+* [الدعم الفني](https://github.com/TOPSAMI/woo-smart-upsell/pulls)
 
 == Installation ==
 
