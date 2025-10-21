@@ -1,0 +1,343 @@
+# docker-compose.yml - بيئة تطوير كاملة
+version: '3.8'
+
+services:
+  wordpress:
+    image: wordpress:latest
+    ports:
+      - "8080:80"
+    environment:
+      WORDPRESS_DB_HOST: db
+      WORDPRESS_DB_USER: wordpress
+      WORDPRESS_DB_PASSWORD: wordpress
+      WORDPRESS_DB_NAME: wordpress
+      WORDPRESS_DEBUG: 1
+      WORDPRESS_CONFIG_EXTRA: |
+        define('WP_DEBUG', true);
+        define('WP_DEBUG_LOG', true);
+        define('WP_DEBUG_DISPLAY', false);
+        define('SCRIPT_DEBUG', true);
+    volumes:
+      - ./:/var/www/html/wp-content/plugins/woo-smart-upsell
+      - wordpress_data:/var/www/html
+    depends_on:
+      - db
+    networks:
+      - wpnetwork
+
+  db:
+    image: mysql:8.0
+    environment:
+      MYSQL_DATABASE: wordpress
+      MYSQL_USER: wordpress
+      MYSQL_PASSWORD: wordpress
+      MYSQL_ROOT_PASSWORD: rootpassword
+    volumes:
+      - db_data:/var/lib/mysql
+    networks:
+      - wpnetwork
+    command: '--default-authentication-plugin=mysql_native_password'
+
+  phpmyadmin:
+    image: phpmyadmin:latest
+    ports:
+      - "8081:80"
+    environment:
+      PMA_HOST: db
+      PMA_USER: wordpress
+      PMA_PASSWORD: wordpress
+    depends_on:
+      - db
+    networks:
+      - wpnetwork
+
+  wpcli:
+    image: wordpress:cli
+    volumes:
+      - ./:/var/www/html/wp-content/plugins/woo-smart-upsell
+      - wordpress_data:/var/www/html
+    environment:
+      WORDPRESS_DB_HOST: db
+      WORDPRESS_DB_USER: wordpress
+      WORDPRESS_DB_PASSWORD: wordpress
+      WORDPRESS_DB_NAME: wordpress
+    depends_on:
+      - db
+      - wordpress
+    networks:
+      - wpnetwork
+
+  mailhog:
+    image: mailhog/mailhog:latest
+    ports:
+      - "8025:8025"
+      - "1025:1025"
+    networks:
+      - wpnetwork
+
+volumes:
+  wordpress_data:
+  db_data:
+
+networks:
+  wpnetwork:
+    driver: bridge
+
+# ================================================
+# Makefile - أوامر سريعة للتطوير
+# ================================================
+
+.PHONY: help install start stop restart logs clean test deploy
+
+help: ## عرض المساعدة
+	@echo "🚀 WooCommerce Smart Upsell - أوامر التطوير"
+	@echo ""
+	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-20s\033[0m %s\n", $$1, $$2}'
+
+install: ## تثبيت البيئة الكاملة
+	@echo "📦 تثبيت البيئة..."
+	docker-compose up -d
+	@echo "⏳ انتظار تشغيل WordPress..."
+	sleep 30
+	$(MAKE) setup-wordpress
+	$(MAKE) install-deps
+	@echo "✅ اكتمل التثبيت!"
+	@echo "🌐 WordPress: http://localhost:8080"
+	@echo "📊 phpMyAdmin: http://localhost:8081"
+	@echo "📧 MailHog: http://localhost:8025"
+
+install-deps: ## تثبيت التبعيات
+	@echo "📦 تثبيت Composer..."
+	composer install
+	@echo "📦 تثبيت NPM..."
+	npm install
+	@echo "✅ تم تثبيت التبعيات"
+
+setup-wordpress: ## إعداد WordPress
+	@echo "⚙️ إعداد WordPress..."
+	docker-compose exec wpcli wp core install \
+		--url=http://localhost:8080 \
+		--title="WooCommerce Dev Site" \
+		--admin_user=admin \
+		--admin_password=admin \
+		--admin_email=admin@example.com \
+		--skip-email
+	@echo "📦 تثبيت WooCommerce..."
+	docker-compose exec wpcli wp plugin install woocommerce --activate
+	@echo "🔌 تفعيل الإضافة..."
+	docker-compose exec wpcli wp plugin activate woo-smart-upsell
+	@echo "✅ تم إعداد WordPress"
+
+start: ## تشغيل البيئة
+	@echo "▶️  تشغيل البيئة..."
+	docker-compose up -d
+	@echo "✅ البيئة تعمل الآن"
+
+stop: ## إيقاف البيئة
+	@echo "⏸️  إيقاف البيئة..."
+	docker-compose stop
+	@echo "✅ تم إيقاف البيئة"
+
+restart: ## إعادة تشغيل البيئة
+	@echo "🔄 إعادة التشغيل..."
+	docker-compose restart
+	@echo "✅ تمت إعادة التشغيل"
+
+logs: ## عرض السجلات
+	docker-compose logs -f wordpress
+
+clean: ## تنظيف البيئة
+	@echo "🧹 تنظيف..."
+	docker-compose down -v
+	rm -rf node_modules vendor
+	@echo "✅ تم التنظيف"
+
+build: ## بناء الملفات للإنتاج
+	@echo "🔨 بناء الملفات..."
+	npm run build
+	composer install --no-dev --optimize-autoloader
+	@echo "✅ اكتمل البناء"
+
+test: ## تشغيل الاختبارات
+	@echo "🧪 تشغيل الاختبارات..."
+	vendor/bin/phpunit
+	npm run test
+	@echo "✅ اكتملت الاختبارات"
+
+lint: ## فحص الكود
+	@echo "🔍 فحص PHP..."
+	vendor/bin/phpcs
+	@echo "🔍 فحص JavaScript..."
+	npm run lint:js
+	@echo "🔍 فحص CSS..."
+	npm run lint:css
+	@echo "✅ اكتمل الفحص"
+
+fix: ## إصلاح أخطاء الكود تلقائياً
+	@echo "🔧 إصلاح PHP..."
+	vendor/bin/phpcbf
+	@echo "🔧 تنسيق الملفات..."
+	npm run format
+	@echo "✅ تم الإصلاح"
+
+security: ## فحص أمني
+	@echo "🔒 فحص الأمان..."
+	composer audit
+	npm audit
+	vendor/bin/phpstan analyse
+	@echo "✅ اكتمل الفحص الأمني"
+
+zip: build ## إنشاء ملف ZIP للنشر
+	@echo "📦 إنشاء الحزمة..."
+	@rm -f woo-smart-upsell.zip
+	@zip -r woo-smart-upsell.zip . \
+		-x "*.git*" \
+		-x "node_modules/*" \
+		-x "vendor/*" \
+		-x "tests/*" \
+		-x "*.md" \
+		-x "docker-compose.yml" \
+		-x "Makefile" \
+		-x "package*.json" \
+		-x "composer.*" \
+		-x "phpunit.xml*" \
+		-x ".env*"
+	@echo "✅ تم إنشاء: woo-smart-upsell.zip"
+
+deploy: zip ## نشر الإضافة
+	@echo "🚀 جاهز للنشر!"
+	@echo "📦 الملف: woo-smart-upsell.zip"
+	@ls -lh woo-smart-upsell.zip
+
+create-product: ## إنشاء منتجات تجريبية
+	@echo "🛍️  إنشاء منتجات تجريبية..."
+	docker-compose exec wpcli wp wc product create \
+		--name="منتج تجريبي 1" \
+		--regular_price=100 \
+		--user=admin
+	docker-compose exec wpcli wp wc product create \
+		--name="منتج تجريبي 2" \
+		--regular_price=150 \
+		--user=admin
+	docker-compose exec wpcli wp wc product create \
+		--name="منتج تجريبي 3" \
+		--regular_price=200 \
+		--user=admin
+	@echo "✅ تم إنشاء المنتجات"
+
+db-export: ## تصدير قاعدة البيانات
+	@echo "💾 تصدير قاعدة البيانات..."
+	docker-compose exec wpcli wp db export /var/www/html/backup.sql
+	@echo "✅ تم التصدير: backup.sql"
+
+db-import: ## استيراد قاعدة البيانات
+	@echo "📥 استيراد قاعدة البيانات..."
+	docker-compose exec wpcli wp db import /var/www/html/backup.sql
+	@echo "✅ تم الاستيراد"
+
+watch: ## مراقبة التغييرات وإعادة البناء تلقائياً
+	@echo "👀 مراقبة الملفات..."
+	npm run dev
+
+shell-wp: ## فتح shell في container WordPress
+	docker-compose exec wordpress bash
+
+shell-db: ## فتح shell في container MySQL
+	docker-compose exec db mysql -u wordpress -pwordpress wordpress
+
+benchmark: ## قياس الأداء
+	@echo "⚡ قياس الأداء..."
+	@echo "حجم CSS:" 
+	@du -h assets/css/upsell.css
+	@echo "حجم JS:"
+	@du -h assets/js/upsell.js
+	@echo ""
+	@echo "تشغيل اختبار السرعة..."
+	@curl -o /dev/null -s -w "الوقت الكلي: %{time_total}s\n" http://localhost:8080
+
+update: ## تحديث التبعيات
+	@echo "🔄 تحديث Composer..."
+	composer update
+	@echo "🔄 تحديث NPM..."
+	npm update
+	@echo "✅ تم التحديث"
+
+docs: ## توليد التوثيق
+	@echo "📚 توليد التوثيق..."
+	@echo "قريباً..."
+
+# ================================================
+# .dockerignore
+# ================================================
+
+.git
+.gitignore
+node_modules
+vendor
+tests
+*.md
+docker-compose.yml
+Makefile
+.env
+.env.local
+*.log
+*.zip
+
+# ================================================
+# .editorconfig - تنسيق موحد للمحررات
+# ================================================
+
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+[*.{js,json}]
+indent_size = 2
+
+[*.{yml,yaml}]
+indent_size = 2
+
+[*.md]
+trim_trailing_whitespace = false
+
+# ================================================
+# .env.example - ملف البيئة النموذجي
+# ================================================
+
+# WordPress Configuration
+WP_ENV=development
+WP_HOME=http://localhost:8080
+WP_SITEURL=${WP_HOME}/wp
+
+# Database Configuration
+DB_NAME=wordpress
+DB_USER=wordpress
+DB_PASSWORD=wordpress
+DB_HOST=db
+
+# WordPress Salts
+# استخدم: https://api.wordpress.org/secret-key/1.1/salt/
+AUTH_KEY='your-unique-key-here'
+SECURE_AUTH_KEY='your-unique-key-here'
+LOGGED_IN_KEY='your-unique-key-here'
+NONCE_KEY='your-unique-key-here'
+AUTH_SALT='your-unique-key-here'
+SECURE_AUTH_SALT='your-unique-key-here'
+LOGGED_IN_SALT='your-unique-key-here'
+NONCE_SALT='your-unique-key-here'
+
+# Debug Configuration
+WP_DEBUG=true
+WP_DEBUG_LOG=true
+WP_DEBUG_DISPLAY=false
+SCRIPT_DEBUG=true
+SAVEQUERIES=true
+
+# Plugin Configuration
+WC_SMART_UPSELL_ENV=development

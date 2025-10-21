@@ -1,0 +1,375 @@
+<?xml version="1.0"?>
+<!-- phpunit.xml.dist - إعدادات PHPUnit -->
+<phpunit
+    bootstrap="tests/bootstrap.php"
+    backupGlobals="false"
+    colors="true"
+    convertErrorsToExceptions="true"
+    convertNoticesToExceptions="true"
+    convertWarningsToExceptions="true"
+    verbose="true"
+>
+    <testsuites>
+        <testsuite name="WooCommerce Smart Upsell Test Suite">
+            <directory>./tests</directory>
+        </testsuite>
+    </testsuites>
+    <filter>
+        <whitelist processUncoveredFilesFromWhitelist="true">
+            <directory suffix=".php">./</directory>
+            <exclude>
+                <directory>./tests</directory>
+                <directory>./vendor</directory>
+                <directory>./node_modules</directory>
+            </exclude>
+        </whitelist>
+    </filter>
+</phpunit>
+
+<!-- ================================================ -->
+<!-- tests/bootstrap.php - ملف تهيئة الاختبارات -->
+<!-- ================================================ -->
+
+<?php
+/**
+ * PHPUnit bootstrap file
+ */
+
+// الرجوع للملف الرئيسي
+$_tests_dir = getenv('WP_TESTS_DIR');
+if (!$_tests_dir) {
+    $_tests_dir = '/tmp/wordpress-tests-lib';
+}
+
+// تحميل WordPress test library
+require_once $_tests_dir . '/includes/functions.php';
+
+/**
+ * تفعيل WooCommerce والإضافة
+ */
+function _manually_load_plugin() {
+    require dirname(dirname(__FILE__)) . '/woo-smart-upsell.php';
+}
+tests_add_filter('muplugins_loaded', '_manually_load_plugin');
+
+// تحميل WordPress
+require $_tests_dir . '/includes/bootstrap.php';
+
+// تحميل WooCommerce إذا كان متوفراً
+if (class_exists('WC_Install')) {
+    WC_Install::install();
+}
+
+<!-- ================================================ -->
+<!-- tests/test-upsell.php - اختبارات الإضافة -->
+<!-- ================================================ -->
+
+<?php
+/**
+ * Class Test_WC_Smart_Upsell
+ */
+class Test_WC_Smart_Upsell extends WP_UnitTestCase {
+
+    private $plugin;
+    
+    public function setUp(): void {
+        parent::setUp();
+        $this->plugin = WC_Smart_Upsell::get_instance();
+    }
+
+    /**
+     * اختبار: تهيئة الإضافة بشكل صحيح
+     */
+    public function test_plugin_initialization() {
+        $this->assertNotNull($this->plugin);
+        $this->assertInstanceOf('WC_Smart_Upsell', $this->plugin);
+    }
+
+    /**
+     * اختبار: تسجيل الإعدادات
+     */
+    public function test_settings_registration() {
+        global $wp_settings_sections;
+        
+        $this->plugin->register_settings();
+        
+        $this->assertArrayHasKey('wc_smart_upsell_main', 
+            $wp_settings_sections['wc-smart-upsell']);
+    }
+
+    /**
+     * اختبار: حفظ الإعدادات
+     */
+    public function test_save_settings() {
+        $options = [
+            'enable_upsell' => 1,
+            'max_products' => 5,
+            'discount_percentage' => 15
+        ];
+        
+        update_option('wc_smart_upsell_options', $options);
+        $saved = get_option('wc_smart_upsell_options');
+        
+        $this->assertEquals($options, $saved);
+    }
+
+    /**
+     * اختبار: الحصول على منتجات Upsell
+     */
+    public function test_get_upsell_products() {
+        // إنشاء منتج تجريبي
+        $product_id = $this->create_test_product();
+        
+        // إنشاء منتجات مرتبطة
+        $upsell_ids = [
+            $this->create_test_product('Upsell Product 1'),
+            $this->create_test_product('Upsell Product 2')
+        ];
+        
+        // تعيين المنتجات المرتبطة
+        $product = wc_get_product($product_id);
+        $product->set_upsell_ids($upsell_ids);
+        $product->save();
+        
+        // اختبار الحصول على المنتجات
+        $options = ['upsell_method' => 'related', 'max_products' => 3];
+        $reflection = new ReflectionClass($this->plugin);
+        $method = $reflection->getMethod('get_upsell_products');
+        $method->setAccessible(true);
+        
+        $upsells = $method->invoke($this->plugin, $product_id, $options);
+        
+        $this->assertIsArray($upsells);
+        $this->assertNotEmpty($upsells);
+    }
+
+    /**
+     * اختبار: إضافة منتج للسلة عبر AJAX
+     */
+    public function test_ajax_add_to_cart() {
+        $product_id = $this->create_test_product();
+        
+        $_POST['product_id'] = $product_id;
+        $_POST['quantity'] = 2;
+        $_POST['nonce'] = wp_create_nonce('wc_smart_upsell_nonce');
+        
+        // محاكاة طلب AJAX
+        try {
+            $this->_handleAjax('add_upsell_to_cart');
+        } catch (WPAjaxDieContinueException $e) {
+            // نجاح العملية
+        }
+        
+        $this->assertGreaterThan(0, WC()->cart->get_cart_contents_count());
+    }
+
+    /**
+     * اختبار: التخزين المؤقت (Cache)
+     */
+    public function test_caching() {
+        $product_id = $this->create_test_product();
+        $cache_key = 'wc_upsell_' . $product_id;
+        
+        $test_data = ['test' => 'data'];
+        set_transient($cache_key, $test_data, HOUR_IN_SECONDS);
+        
+        $cached = get_transient($cache_key);
+        
+        $this->assertEquals($test_data, $cached);
+    }
+
+    /**
+     * اختبار: الأمان - Nonce Verification
+     */
+    public function test_nonce_security() {
+        $_POST['product_id'] = 123;
+        $_POST['nonce'] = 'invalid_nonce';
+        
+        $this->expectException(WPAjaxDieStopException::class);
+        $this->_handleAjax('get_upsell_products');
+    }
+
+    /**
+     * Helper: إنشاء منتج تجريبي
+     */
+    private function create_test_product($name = 'Test Product') {
+        $product = new WC_Product_Simple();
+        $product->set_name($name);
+        $product->set_regular_price('100');
+        $product->set_status('publish');
+        return $product->save();
+    }
+
+    public function tearDown(): void {
+        parent::tearDown();
+        WC()->cart->empty_cart();
+    }
+}
+
+<!-- ================================================ -->
+<!-- .github/workflows/tests.yml - GitHub Actions -->
+<!-- ================================================ -->
+
+name: Tests
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  phpunit:
+    runs-on: ubuntu-latest
+    
+    strategy:
+      matrix:
+        php: ['7.4', '8.0', '8.1', '8.2']
+        wordpress: ['6.0', '6.4', 'latest']
+    
+    name: PHP ${{ matrix.php }} - WP ${{ matrix.wordpress }}
+    
+    steps:
+    - uses: actions/checkout@v3
+    
+    - name: Setup PHP
+      uses: shivammathur/setup-php@v2
+      with:
+        php-version: ${{ matrix.php }}
+        extensions: dom, curl, libxml, mbstring, zip, pdo, mysql
+        coverage: none
+    
+    - name: Install dependencies
+      run: composer install --prefer-dist --no-progress
+    
+    - name: Setup WordPress test environment
+      run: |
+        bash bin/install-wp-tests.sh wordpress_test root root localhost ${{ matrix.wordpress }}
+    
+    - name: Run PHPUnit tests
+      run: vendor/bin/phpunit
+    
+    - name: Run PHPCS
+      run: vendor/bin/phpcs
+  
+  javascript:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - uses: actions/checkout@v3
+    
+    - name: Setup Node.js
+      uses: actions/setup-node@v3
+      with:
+        node-version: '18'
+        cache: 'npm'
+    
+    - name: Install dependencies
+      run: npm ci
+    
+    - name: Run ESLint
+      run: npm run lint:js
+    
+    - name: Run StyleLint
+      run: npm run lint:css
+    
+    - name: Build assets
+      run: npm run build
+
+  security:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - uses: actions/checkout@v3
+    
+    - name: Setup PHP
+      uses: shivammathur/setup-php@v2
+      with:
+        php-version: '8.1'
+    
+    - name: Install dependencies
+      run: composer install
+    
+    - name: Run PHPStan
+      run: vendor/bin/phpstan analyse --level=5 .
+    
+    - name: Security check
+      run: composer audit
+
+<!-- ================================================ -->
+<!-- bin/install-wp-tests.sh - سكريبت تثبيت بيئة الاختبار -->
+<!-- ================================================ -->
+
+#!/usr/bin/env bash
+
+if [ $# -lt 3 ]; then
+    echo "usage: $0 <db-name> <db-user> <db-pass> [db-host] [wp-version] [skip-database-creation]"
+    exit 1
+fi
+
+DB_NAME=$1
+DB_USER=$2
+DB_PASS=$3
+DB_HOST=${4-localhost}
+WP_VERSION=${5-latest}
+SKIP_DB_CREATE=${6-false}
+
+TMPDIR=${TMPDIR-/tmp}
+TMPDIR=$(echo $TMPDIR | sed -e "s/\/$//")
+WP_TESTS_DIR=${WP_TESTS_DIR-$TMPDIR/wordpress-tests-lib}
+WP_CORE_DIR=${WP_CORE_DIR-$TMPDIR/wordpress/}
+
+download() {
+    if [ `which curl` ]; then
+        curl -s "$1" > "$2";
+    elif [ `which wget` ]; then
+        wget -nv -O "$2" "$1"
+    fi
+}
+
+install_wp() {
+    if [ -d $WP_CORE_DIR ]; then
+        return;
+    fi
+
+    mkdir -p $WP_CORE_DIR
+
+    if [[ $WP_VERSION == 'latest' ]]; then
+        local ARCHIVE_NAME='latest'
+    else
+        local ARCHIVE_NAME="wordpress-$WP_VERSION"
+    fi
+
+    download https://wordpress.org/${ARCHIVE_NAME}.tar.gz  /tmp/wordpress.tar.gz
+    tar --strip-components=1 -zxmf /tmp/wordpress.tar.gz -C $WP_CORE_DIR
+}
+
+install_test_suite() {
+    if [ ! -d $WP_TESTS_DIR ]; then
+        mkdir -p $WP_TESTS_DIR
+        svn co --quiet https://develop.svn.wordpress.org/${WP_TESTS_TAG}/tests/phpunit/includes/ $WP_TESTS_DIR/includes
+        svn co --quiet https://develop.svn.wordpress.org/${WP_TESTS_TAG}/tests/phpunit/data/ $WP_TESTS_DIR/data
+    fi
+
+    if [ ! -f wp-tests-config.php ]; then
+        download https://develop.svn.wordpress.org/${WP_TESTS_TAG}/wp-tests-config-sample.php "$WP_TESTS_DIR"/wp-tests-config.php
+        WP_CORE_DIR_ESCAPED=$(echo $WP_CORE_DIR | sed 's:/:\\/:g')
+        sed -i "s:dirname( __FILE__ ) . '/src/':'$WP_CORE_DIR_ESCAPED':" "$WP_TESTS_DIR"/wp-tests-config.php
+        sed -i "s/youremptytestdbnamehere/$DB_NAME/" "$WP_TESTS_DIR"/wp-tests-config.php
+        sed -i "s/yourusernamehere/$DB_USER/" "$WP_TESTS_DIR"/wp-tests-config.php
+        sed -i "s/yourpasswordhere/$DB_PASS/" "$WP_TESTS_DIR"/wp-tests-config.php
+        sed -i "s|localhost|${DB_HOST}|" "$WP_TESTS_DIR"/wp-tests-config.php
+    fi
+}
+
+install_db() {
+    if [ ${SKIP_DB_CREATE} = "true" ]; then
+        return 0
+    fi
+
+    mysqladmin create $DB_NAME --user="$DB_USER" --password="$DB_PASS"$EXTRA
+}
+
+install_wp
+install_test_suite
+install_db
